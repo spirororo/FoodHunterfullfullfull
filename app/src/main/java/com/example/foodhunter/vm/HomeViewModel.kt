@@ -8,7 +8,8 @@ import com.example.foodhunter.repo.CollectionRepository
 import com.example.foodhunter.repo.DishRepository
 import com.example.foodhunter.repo.HistoryRepository
 import com.example.foodhunter.repo.ProfileRepository
-import com.example.foodhunter.repo.SearchResult
+import com.example.foodhunter.repo.SearchSnapshot
+import com.example.foodhunter.repo.SyncStatus
 import com.example.foodhunter.settings.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -20,13 +21,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -132,43 +133,39 @@ class HomeViewModel @Inject constructor(
         _searchTrigger.tryEmit(Unit)
     }
 
-    private fun buildSearchFlow(intent: SearchIntent): Flow<SearchState> = flow {
+    /**
+     * Offline-first: данные для UI берутся из потока репозитория, который читает локальный кеш и
+     * подмешивает статус синхронизации. Сеть в UI напрямую не попадает — она лишь обновляет кеш.
+     */
+    private fun buildSearchFlow(intent: SearchIntent): Flow<SearchState> {
         if (intent.query.isBlank()) {
-            emit(
+            return flowOf(
                 SearchState.Empty(
                     if (intent is SearchIntent.Manual) "Введите название блюда"
                     else DEFAULT_EMPTY_SEARCH_MESSAGE
                 )
             )
-            return@flow
         }
-        emit(SearchState.Loading)
-        val result = try {
-            when (val outcome = dishRepository.search(intent.query)) {
-                is SearchResult.Network -> {
-                    if (outcome.dishes.isEmpty()) {
-                        SearchState.Empty("По запросу \"${intent.query}\" ничего не найдено")
-                    } else {
-                        SearchState.Found(outcome.dishes, source = SearchSource.Network)
-                    }
-                }
-                is SearchResult.Offline -> {
-                    if (outcome.dishes.isEmpty()) {
-                        SearchState.Failure(
-                            "Нет подключения и ничего не найдено в локальном кеше. " +
-                                "Подключитесь к сети, чтобы искать новые блюда."
-                        )
-                    } else {
-                        SearchState.Found(outcome.dishes, source = SearchSource.Cache)
-                    }
-                }
+        return dishRepository.searchStream(intent.query)
+            .map { snapshot -> snapshot.toSearchState(intent.query) }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                emit(SearchState.Failure("Не удалось выполнить поиск. Проверьте подключение и повторите попытку."))
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            SearchState.Failure("Не удалось выполнить поиск. Проверьте подключение и повторите попытку.")
-        }
-        emit(result)
+    }
+
+    private fun SearchSnapshot.toSearchState(query: String): SearchState = when {
+        dishes.isNotEmpty() -> SearchState.Found(
+            dishes = dishes,
+            // Источник = "сеть", только когда сеть реально обновила кеш; иначе показываем как кеш.
+            source = if (status is SyncStatus.UpToDate) SearchSource.Network else SearchSource.Cache
+        )
+        status is SyncStatus.Refreshing -> SearchState.Loading
+        status is SyncStatus.Stale -> SearchState.Failure(
+            "Нет подключения и ничего не найдено в локальном кеше. " +
+                "Подключитесь к сети, чтобы искать новые блюда."
+        )
+        else -> SearchState.Empty("По запросу \"$query\" ничего не найдено")
     }
 
     private fun applySorting(state: SearchState, order: SortOrder): SearchState {

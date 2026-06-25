@@ -118,40 +118,43 @@ class HomeViewModelTest {
         val vm = newVm()
         val emissions = mutableListOf<SearchState>()
 
+        // Offline-first: при наличии кеша мы сразу показываем локальные результаты,
+        // без промежуточного Loading. Поэтому различимых состояния два: Empty -> Found(Cache).
         val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            vm.homeScreenState.map { it.searchState }.take(3).toList(emissions)
+            vm.homeScreenState.map { it.searchState }.take(2).toList(emissions)
         }
 
         vm.changeQuery("thai")
         vm.doSearch()
         job.join()
 
-        val found = emissions[2] as SearchState.Found
+        val found = emissions.last() as SearchState.Found
         assertEquals(SearchSource.Cache, found.source)
         assertEquals(listOf("1"), found.dishes.map { it.id })
     }
 
     @Test
     fun changeSortOrder_reordersFoundDishes() = runTest {
+        // Имена содержат запрос — offline-first поиск читает из БД по name LIKE %query%.
         api.searchHandler = {
             MealDbSearchResult(
                 listOf(
-                    rawMealOf("1", "Banana Split", "Dessert"),
-                    rawMealOf("2", "Apple Pie", "Dessert")
+                    rawMealOf("1", "Banana Cake", "Dessert"),
+                    rawMealOf("2", "Apple Cake", "Dessert")
                 )
             )
         }
         val vm = newVm()
 
-        vm.changeQuery("dessert")
+        vm.changeQuery("cake")
         vm.doSearch()
         assertSearchStateEventually(vm) {
             it is SearchState.Found && it.dishes.size == 2
         }
 
-        vm.changeSortOrder(SortOrder.NAME_ASC)
+        vm.changeSortOrder(SortOrder.NAME_DESC)
         assertSearchStateEventually(vm) {
-            it is SearchState.Found && it.dishes.first().name == "Apple Pie"
+            it is SearchState.Found && it.dishes.first().name == "Banana Cake"
         }
     }
 

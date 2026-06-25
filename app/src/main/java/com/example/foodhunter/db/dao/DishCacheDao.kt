@@ -26,6 +26,17 @@ interface DishCacheDao {
     )
     suspend fun searchByName(query: String): List<CachedDishEntity>
 
+    /** Реактивный поиск по кешу — основной источник результатов для UI (offline-first). */
+    @Query(
+        """
+        SELECT * FROM cached_dishes
+        WHERE LOWER(name) LIKE '%' || LOWER(:query) || '%'
+        ORDER BY name COLLATE NOCASE ASC
+        LIMIT 50
+        """
+    )
+    fun observeByName(query: String): Flow<List<CachedDishEntity>>
+
     @Query(
         """
         SELECT dishId FROM cached_dishes
@@ -39,6 +50,20 @@ interface DishCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfMissing(dish: CachedDishEntity)
+
+    /** Добавляет новые блюда из поиска, не затирая уже сохранённую полную детализацию. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIfMissing(dishes: List<CachedDishEntity>)
+
+    /** Освежает только поля-сводку существующего блюда (не трогая instructions/hasFullDetails). */
+    @Query(
+        """
+        UPDATE cached_dishes
+        SET name = :name, thumb = :thumb, category = :category, area = :area
+        WHERE dishId = :id
+        """
+    )
+    suspend fun updateSummary(id: String, name: String, thumb: String, category: String?, area: String?)
 
     @Query("DELETE FROM cached_dishes WHERE dishId = :id")
     suspend fun delete(id: String)

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -30,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,6 +64,7 @@ fun CollectionDetailScreen(
 ) {
     var showRename by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -107,7 +110,7 @@ fun CollectionDetailScreen(
                                 text = { Text("Удалить коллекцию") },
                                 onClick = {
                                     menuExpanded = false
-                                    onDelete()
+                                    showDeleteConfirm = true
                                 },
                                 leadingIcon = {
                                     Icon(Icons.Default.Delete, contentDescription = null)
@@ -166,6 +169,35 @@ fun CollectionDetailScreen(
                 showRename = false
                 if (name != collection.name) onRename(name)
                 if (color != collection.colorHex) onChangeColor(color)
+            }
+        )
+    }
+
+    if (showDeleteConfirm && collection != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            icon = { Icon(Icons.Default.Delete, contentDescription = null) },
+            title = { Text("Удалить коллекцию?") },
+            text = {
+                Text(
+                    "Коллекция «${collection.name}» и её связи с блюдами будут удалены без " +
+                        "возможности восстановления. Сами блюда и заметки останутся."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    }
+                ) {
+                    Text("Удалить", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Отмена")
+                }
             }
         )
     }

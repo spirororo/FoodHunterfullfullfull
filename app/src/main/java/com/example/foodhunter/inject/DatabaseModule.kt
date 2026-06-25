@@ -2,6 +2,7 @@ package com.example.foodhunter.inject
 
 import android.content.Context
 import androidx.room.Room
+import com.example.foodhunter.db.ALL_MIGRATIONS
 import com.example.foodhunter.db.AppDatabase
 import com.example.foodhunter.db.dao.CollectionDao
 import com.example.foodhunter.db.dao.DishCacheDao
@@ -21,13 +22,9 @@ object DatabaseModule {
 
     @Provides
     @Singleton
-    @Suppress("DEPRECATION")
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            // Учебный проект: новой схемы версия 2 без миграций — допускаем пересборку БД.
-            // Перегрузка с параметром dropAllTables появилась только в Room 2.7+, на 2.6.x
-            // используем устаревший вариант осознанно.
-            .fallbackToDestructiveMigration()
+            .addMigrations(*ALL_MIGRATIONS)
             .build()
 
     @Provides

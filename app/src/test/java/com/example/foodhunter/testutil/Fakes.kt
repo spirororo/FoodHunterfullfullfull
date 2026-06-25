@@ -100,6 +100,12 @@ class FakeDishCacheDao : DishCacheDao {
         items.value.filter { it.name.contains(query, ignoreCase = true) }
             .sortedBy { it.name.lowercase() }
 
+    override fun observeByName(query: String): Flow<List<CachedDishEntity>> =
+        items.map { list ->
+            list.filter { it.name.contains(query, ignoreCase = true) }
+                .sortedBy { it.name.lowercase() }
+        }.distinctUntilChanged()
+
     override suspend fun staleFullDetailIds(before: Long): List<String> =
         items.value.filter { it.hasFullDetails && it.fetchedAt < before }.map { it.dishId }
 
@@ -110,6 +116,30 @@ class FakeDishCacheDao : DishCacheDao {
     override suspend fun insertIfMissing(dish: CachedDishEntity) {
         if (items.value.none { it.dishId == dish.dishId }) {
             items.value = items.value + dish
+        }
+    }
+
+    override suspend fun insertAllIfMissing(dishes: List<CachedDishEntity>) {
+        dishes.forEach { dish ->
+            if (items.value.none { it.dishId == dish.dishId }) {
+                items.value = items.value + dish
+            }
+        }
+    }
+
+    override suspend fun updateSummary(
+        id: String,
+        name: String,
+        thumb: String,
+        category: String?,
+        area: String?
+    ) {
+        items.value = items.value.map { entity ->
+            if (entity.dishId == id) {
+                entity.copy(name = name, thumb = thumb, category = category, area = area)
+            } else {
+                entity
+            }
         }
     }
 

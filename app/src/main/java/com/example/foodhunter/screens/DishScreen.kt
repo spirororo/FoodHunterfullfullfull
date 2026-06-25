@@ -3,6 +3,8 @@ package com.example.foodhunter.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,12 +42,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.foodhunter.components.FailureMessage
 import com.example.foodhunter.components.LoadingBox
 import com.example.foodhunter.model.DishCollection
 import com.example.foodhunter.model.DishDetails
+import com.example.foodhunter.ui.AvatarColors
 import com.example.foodhunter.vm.DetailState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -258,6 +262,7 @@ private fun StaleCacheBanner() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CollectionsRow(
     collections: List<DishCollection>,
@@ -270,13 +275,24 @@ private fun CollectionsRow(
             fontWeight = FontWeight.SemiBold
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // FlowRow переносит чипы на новую строку: при нескольких коллекциях или длинных
+        // названиях они не уезжают за край экрана.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             collections.forEach { collection ->
                 AssistChip(
                     onClick = onClick,
-                    label = { Text(collection.name) },
+                    label = {
+                        Text(
+                            text = collection.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     colors = AssistChipDefaults.assistChipColors(
-                        containerColor = com.example.foodhunter.ui.AvatarColors.parseHex(collection.colorHex).copy(alpha = 0.18f),
+                        containerColor = AvatarColors.parseHex(collection.colorHex).copy(alpha = 0.18f),
                         labelColor = MaterialTheme.colorScheme.onSurface
                     )
                 )

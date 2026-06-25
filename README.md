@@ -22,6 +22,21 @@
 - `GET /api/json/v1/1/search.php?s=` — поиск блюд по названию
 - `GET /api/json/v1/1/lookup.php?i=` — получение полной информации о блюде по `id`
 
+## Доработки по замечаниям ревью
+
+Работа доработана по итогам code review. Кратко, что изменено (подробности — в соответствующих разделах ниже):
+
+1. **Гигиена репозитория.** Добавлен корневой `.gitignore`: `local.properties`, `.idea/`, `.gradle/`, `build/` больше не попадают в репозиторий.
+2. **Миграции вместо пересборки БД.** Убран `fallbackToDestructiveMigration()`; добавлена `MIGRATION_1_2` (`db/Migrations.kt`), которая при смене схемы сохраняет профили, историю и кеш, а не сносит пользовательские данные. Схемы экспортируются (`exportSchema = true`, каталог `app/schemas`). Есть инструментальный `MigrationTest`.
+3. **Честный offline-first поиск (single source of truth).** `DishRepository.searchStream` читает результаты ВСЕГДА из локальной БД (Room); сеть лишь обновляет кеш. Без сети поиск работает по сохранённым блюдам, при наличии сети кеш свежеет — и поток заново эмитит данные из БД.
+4. **Широкая обработка сетевых ошибок.** Fallback на кеш срабатывает не только на `IOException`, но и на HTTP-ошибки / битый JSON / прочее — и в поиске, и в загрузке деталей.
+5. **Честный результат фоновой синхронизации.** `refreshStale` возвращает `RefreshReport`; если были протухшие блюда, но сеть не дала обновить ни одного, `CacheRefreshWorker` возвращает `Result.retry()`, а не ложный `success`.
+6. **Создание коллекции из шторки сразу добавляет блюдо.** `AddToCollectionViewModel.createCollection` кладёт текущее блюдо в только что созданную коллекцию.
+7. **Подтверждение удаления коллекции.** Удаление коллекции теперь требует подтверждения в диалоге (защита пользовательских данных от случайного тапа).
+8. **Чипы коллекций не уезжают за экран.** На деталке блюда коллекции выводятся через `FlowRow` с переносом на новую строку.
+9. **Тест планировщика WorkManager.** `WorkSchedulerTest` проверяет, что планируется периодическая unique-работа с constraint `NetworkType.CONNECTED` и нужным интервалом, плюс отмена.
+10. **Убраны лишние пояснительные комментарии** (например, в `DatabaseModule`).
+
 ## Что сделано в ДЗ 4
 - Реализовано 2 основных экрана: поиск и детали блюда.
 - Подключена Navigation Compose с переходом на экран `Dish/{id}`.
@@ -145,12 +160,13 @@ historyStorage.watchHistory() (Room) ──────────────�
   активный профиль, TTL кеша (часы), фоновая синхронизация on/off, тема (system/light/dark), сортировка по умолчанию, флаг первого запуска.
 - **Room** (`AppDatabase`) — пользовательские данные и локальный кеш:
   `ProfileEntity`, `CachedDishEntity` (с `ingredientsJson` для сложного поля), `HistoryEntity` (FK на профиль и кеш, каскадное удаление), `CollectionEntity` + `CollectionDishCrossRef` (m:n), `DishNoteEntity`. Все DAO возвращают `Flow` для реактивного UI.
+  Схема версионируется и экспортируется (`exportSchema = true`, `app/schemas`); изменения схемы переносятся миграциями (`db/Migrations.kt`, `MIGRATION_1_2`), а не пересборкой БД — пользовательские данные при апгрейде сохраняются.
 
 ### Реализованные сценарии
 
 1. **Множественные локальные профили с изоляцией данных**. Создание/переименование/удаление/смена цвета профиля, переключение активного профиля. История, коллекции и заметки строго принадлежат профилю и каскадно удаляются вместе с ним. Удаление защищено: нельзя удалить единственный профиль (UI скрывает кнопку, репозиторий возвращает `DeleteProfileResult.WasLast`), при удалении текущего активного следующий по `createdAt` автоматически становится активным — приложение не падает в подвешенное состояние. Реализуется в `ProfileRepository`, `AppGateViewModel`, `ProfileGateScreen`, `SettingsScreen`.
 2. **Коллекции рецептов + заметки к блюду**. Пользователь создаёт собственные коллекции (m:n с блюдами), добавляет блюда из деталей через bottom-sheet, ведёт личные заметки. Все экраны коллекций и заметок работают целиком из локального кеша — то есть полностью offline. Карточки в поиске и в коллекциях помечаются индикаторами «просмотрено» / «в коллекции». Реализуется в `CollectionRepository`, `NoteRepository`, `DishDetailViewModel`, `CollectionsScreen`, `CollectionDetailScreen`, `NotesScreen`, `AddToCollectionSheet`, `NoteEditorDialog`.
-3. **Offline-first c фоновой синхронизацией кеша**. `DishRepository` сначала ходит в сеть, при ошибке отдаёт данные из кеша с пометкой `SearchSource.Cache` / `isStale`. Открытые блюда и блюда из коллекций/истории периодически освежаются `CacheRefreshWorker` (WorkManager) с constraint `NetworkType.CONNECTED`, по TTL из настроек. Хранилище умеет `pruneOrphans` — выкидывает блюда, которые не нужны никому из профилей. Реализуется в `DishRepository`, `WorkScheduler`, `CacheRefreshWorker`.
+3. **Offline-first с локальной БД как single source of truth**. UI читает результаты поиска ВСЕГДА из локального кеша (Room): `DishRepository.searchStream` сначала отдаёт то, что уже есть в БД (`SyncStatus.Refreshing`), затем уходит в сеть и пишет результат в кеш, после чего реактивно эмитит данные снова из БД (`SyncStatus.UpToDate`), а при недоступности сети/сервера — оставляет локальные данные с пометкой `SyncStatus.Stale` (UI показывает `SearchSource.Cache`). То есть сеть никогда не отдаётся в UI напрямую — она лишь обновляет источник истины. Загрузка деталей тоже cache-first: карточка сразу рисуется из кеша (с флагом `isStale`), сеть обновляет её в фоне. Ошибки обработаны широко (не только `IOException`). Открытые блюда и блюда из коллекций/истории периодически освежаются `CacheRefreshWorker` (WorkManager) с constraint `NetworkType.CONNECTED` по TTL из настроек; воркер возвращает `retry`, если сеть реально не дала обновить кеш. Хранилище умеет `pruneOrphans` — выкидывает блюда, которые не нужны никому из профилей. Реализуется в `DishRepository`, `WorkScheduler`, `CacheRefreshWorker`.
 
 Дополнительно к сценариям:
 - Реактивный `NetworkMonitor` рисует баннер offline на главном экране и блокирует «жёсткие» провалы UX.
@@ -164,10 +180,11 @@ historyStorage.watchHistory() (Room) ──────────────�
 
 ### Тесты
 
-#### Unit-тесты (`./gradlew testDebugUnitTest`, 54 теста, зелёные)
+#### Unit-тесты (`./gradlew testDebugUnitTest`, 61 тест, зелёные)
 
 - `MappersTest` — RawMeal → DishDetails, CachedDishEntity ↔ Dish/DishDetails, корректная (де)сериализация ингредиентов.
-- `DishRepositoryTest` — offline-first контракт: успех сети возвращает `Network` и пишет кеш; сеть упала, но есть кеш — возвращается `Cache`; обновление кеша при свежей сетевой загрузке; маркировка `isStale` по TTL; сохранение деталей в кеш.
+- `DishRepositoryTest` — offline-first контракт SSOT: `searchStream` отдаёт данные из БД и помечает статус синхронизации (`Refreshing` → `UpToDate`); при оффлайне/HTTP-ошибке/битом JSON — `Stale` с локальными данными; `loadDetails` сохраняет полные детали и делает offline-fallback на кеш при любой ошибке; `refreshStale` честно рапортует `RefreshReport` (в т.ч. `allAttemptsFailed`).
+- `AddToCollectionViewModelTest` — создание коллекции из шторки сразу добавляет текущее блюдо; toggle добавляет/убирает блюдо из существующей коллекции.
 - `CollectionRepositoryTest`, `NoteRepositoryTest`, `HistoryRepositoryTest` — CRUD, изоляция по профилю, реактивные эмиссии и порядок.
 - `ProfileRepositoryTest` — создание/активация, переименование с триммингом и капом по длине; удаление с тремя гарантиями: запрет удаления единственного профиля (`DeleteProfileResult.WasLast`), автоматический выбор следующего активного при удалении текущего активного, отсутствие побочных эффектов в `SettingsRepository` при удалении неактивного.
 - `SettingsRepositoryTest` — DataStore через in-memory backing store, валидация и кламп TTL.
@@ -179,7 +196,9 @@ historyStorage.watchHistory() (Room) ──────────────�
 #### Instrumented-тесты (`./gradlew connectedDebugAndroidTest` при подключённом девайсе/эмуляторе)
 
 - `db.DatabaseIntegrationTest` — Room на реальном SQLite: каскадное удаление профиля чистит историю/коллекции/заметки и не трогает общий кеш; удаление коллекции уносит только cross-ref; история скоупится по `profileId`; `pruneOrphans` выкидывает только блюда, которые никому не нужны.
-- `work.CacheRefreshWorkerTest` — `TestListenableWorkerBuilder` + наш собственный `WorkerFactory`; проверка, что воркер ничего не делает без активного профиля, и что при наличии устаревшего блюда в коллекции/истории активного профиля он действительно обновляет запись в кеше из (fake) сети.
+- `db.MigrationTest` — миграция 1 → 2 НЕ уничтожает данные: вручную создаётся БД версии 1 (профили, кеш, история), затем открывается через Room с `MIGRATION_1_2`; Room сам валидирует, что итоговая схема ровно совпадает с версией 2. Проверяется, что профили/кеш сохранились и новые таблицы (коллекции, заметки) работают.
+- `work.CacheRefreshWorkerTest` — `TestListenableWorkerBuilder` + собственный `WorkerFactory`: воркер ничего не делает без активного профиля; реально обновляет устаревшее блюдо из (fake) сети; **возвращает `retry`, а не ложный `success`, если сеть не дала обновить ни одного протухшего блюда**.
+- `work.WorkSchedulerTest` — `WorkManagerTestInitHelper`: `enableCacheRefresh()` ставит ровно одну периодическую unique-работу с constraint `NetworkType.CONNECTED` и интервалом `REFRESH_INTERVAL_HOURS`; `disableCacheRefresh()` её отменяет.
 - `ui.HomeAndDetailUiIntegrationTest` — Compose UI test: клик по карточке в `HomeScreen` ведёт на детали с тем же `id`; нажатие «Повторить» из `DetailState.Failure` переключает экран в `Ready`.
 
 ### Как запустить тесты
@@ -201,7 +220,7 @@ historyStorage.watchHistory() (Room) ──────────────�
 
 ## Проверка
 Локально выполнено:
-- `testDebugUnitTest` — проходит (54 теста).
+- `testDebugUnitTest` — проходит (61 тест).
 - `compileDebugAndroidTestKotlin` — проходит.
 - `assembleDebug` — проходит.
 

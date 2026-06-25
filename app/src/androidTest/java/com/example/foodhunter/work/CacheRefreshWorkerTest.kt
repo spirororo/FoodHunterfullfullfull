@@ -33,6 +33,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class CacheRefreshWorkerTest {
@@ -108,6 +109,42 @@ class CacheRefreshWorkerTest {
         val refreshedEntity = db.dishCacheDao().getById("d1")
         assertEquals("Fresh Name", refreshedEntity?.name)
         assertEquals("fresh", refreshedEntity?.instructions)
+    }
+
+    @Test
+    fun worker_retriesWhenStaleDishesExistButNetworkFails() = runBlocking {
+        val profileId = "p1"
+        db.profileDao().insert(ProfileEntity(profileId, "Anna", "#FFB74D", createdAt = 0L))
+        settings.setActiveProfile(profileId)
+        settings.setBackgroundSync(true)
+        settings.setCacheTtlHours(1)
+
+        val ancient = System.currentTimeMillis() - 1000L * 60 * 60 * 24
+        db.dishCacheDao().upsert(
+            CachedDishEntity(
+                dishId = "d1",
+                name = "Old Name",
+                thumb = "",
+                category = null,
+                area = null,
+                instructions = "stale",
+                youtube = null,
+                ingredientsJson = "[]",
+                hasFullDetails = true,
+                fetchedAt = ancient
+            )
+        )
+        db.historyDao().upsert(HistoryEntity(profileId, "d1", openedAt = 1L))
+
+        // Сеть недоступна — обновить протухшее блюдо не получится.
+        fakeApi.detailsHandler = { throw IOException("offline") }
+
+        val result = build().doWork()
+
+        // Раньше воркер вернул бы success(refreshed=0). Теперь это честный retry.
+        assertTrue(result is ListenableWorker.Result.Retry)
+        // Данные не должны были стать "свежими" под видом успеха.
+        assertEquals("Old Name", db.dishCacheDao().getById("d1")?.name)
     }
 
     private fun build(): CacheRefreshWorker =

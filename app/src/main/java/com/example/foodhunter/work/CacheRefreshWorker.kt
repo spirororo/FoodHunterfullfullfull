@@ -13,6 +13,7 @@ import com.example.foodhunter.repo.DishRepository
 import com.example.foodhunter.settings.SettingsRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -60,17 +61,27 @@ class CacheRefreshWorker @AssistedInject constructor(
         }
 
         val ttlMs = TimeUnit.HOURS.toMillis(prefs.cacheTtlHours.toLong())
-        val refreshed = try {
+        val report = try {
             dishRepo.refreshStale(ttlMs, candidates)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return Result.retry()
         }
         dishCache.pruneOrphans()
-        return Result.success(workDataOf(KEY_REFRESHED to refreshed))
+
+        // Если были блюда на обновление, но сеть/сервер не дали обновить ни одного — это НЕ успех.
+        // Возвращаем retry, чтобы WorkManager попробовал позже, а не сделал вид, что всё ок.
+        return if (report.allAttemptsFailed) {
+            Result.retry()
+        } else {
+            Result.success(workDataOf(KEY_REFRESHED to report.refreshed, KEY_FAILED to report.failed))
+        }
     }
 
     companion object {
         const val KEY_REFRESHED = "refreshed_count"
+        const val KEY_FAILED = "failed_count"
         const val KEY_SKIPPED = "skipped"
     }
 }

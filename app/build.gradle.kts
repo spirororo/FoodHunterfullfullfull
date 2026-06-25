@@ -50,6 +50,16 @@ android {
             isIncludeAndroidResources = true
         }
     }
+
+    sourceSets {
+        // Делает экспортированные Room-схемы доступными инструментальным тестам миграций.
+        getByName("androidTest").assets.srcDirs(files("$projectDir/schemas"))
+    }
+}
+
+ksp {
+    // Экспорт схем Room: нужен для контроля изменений схемы и тестов миграций.
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {

@@ -75,10 +75,25 @@ class AddToCollectionViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Создаёт коллекцию прямо из шторки "Добавить в коллекцию" и сразу кладёт в неё текущее блюдо.
+     * Иначе действие "добавить в коллекцию" не выполняло бы своё обещание: пришлось бы создавать
+     * коллекцию, а потом отдельно тапать по ней.
+     */
     fun createCollection(name: String, colorHex: String) {
         val current = state.value
         val profileId = current.profileId ?: return
-        viewModelScope.launch { collectionRepo.createCollection(profileId, name, colorHex) }
+        val dishId = current.dishId ?: return
+        viewModelScope.launch {
+            val created = collectionRepo.createCollection(profileId, name, colorHex)
+            val cachedDish = dishRepo.peekCachedDish(dishId) ?: return@launch
+            val cachedFull = dishRepo.peekCachedDetails(dishId, Long.MAX_VALUE)
+            collectionRepo.addDishToCollection(
+                collectionId = created.id,
+                dish = cachedDish,
+                details = cachedFull?.takeIf { it.instructions.isNotBlank() }
+            )
+        }
     }
 }
 
